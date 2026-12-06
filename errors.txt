@@ -1,0 +1,13 @@
+
+Entering npm script environment at location:
+C:\Users\Athi'illah\Downloads\prs
+Type 'exit' or ^D when finished
+
+Microsoft Windows [Version 10.0.19044.7846]
+(c) Microsoft Corporation. All rights reserved.
+
+C:\Users\Athi'illah\Downloads\prs>
+
+C:\Users\Athi'illah\Downloads\prs>Terminate batch job (Y/N)? 
+
+C:\Users\Athi'illah\Downloads\prs>Terminate batch job (Y/N)? 

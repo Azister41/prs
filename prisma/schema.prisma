@@ -1,0 +1,485 @@
+// Purchase Requisition System (PRS) - Prisma schema v2
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum PRPriority {
+  LOW
+  NORMAL
+  HIGH
+  URGENT
+}
+
+enum PRStatus {
+  DRAFT
+  SUBMITTED
+  PENDING_DEPARTMENT_APPROVAL
+  PENDING_PURCHASING_REVIEW
+  PENDING_FINANCE_APPROVAL
+  APPROVED
+  REJECTED
+  CONVERTED_TO_PO
+  PARTIALLY_RECEIVED
+  RECEIVED
+  CLOSED
+  CANCELLED
+}
+
+enum ApprovalLevel {
+  DEPARTMENT_HEAD
+  PURCHASING
+  FINANCE_MANAGER
+}
+enum ApprovalStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+enum POStatus {
+  DRAFT
+  ISSUED
+  PARTIALLY_RECEIVED
+  RECEIVED
+  CANCELLED
+}
+enum GRStatus {
+  DRAFT
+  COMPLETED
+  CANCELLED
+}
+enum MovementType {
+  IN
+  OUT
+  TRANSFER_IN
+  TRANSFER_OUT
+  ADJUSTMENT
+}
+enum SequenceType {
+  PR
+  PO
+  GR
+}
+
+enum NotificationType {
+  PR_SUBMITTED
+  PR_PENDING_FINANCE
+  PR_READY_FOR_PURCHASING
+  PR_REJECTED
+  PR_CONVERTED_TO_PO
+  GOODS_RECEIVED
+  PR_DEADLINE_REMINDER
+  APPROVAL_ESCALATION
+}
+
+// ───────── Users & organization ─────────
+
+model Role {
+  id          String  @id @default(cuid())
+  name        String  @unique // REQUESTOR, DEPARTMENT_HEAD, ...
+  description String?
+  users       User[]
+}
+
+model Department {
+  id         String  @id @default(cuid())
+  name       String
+  code       String  @unique
+  headUserId String? @unique
+
+  head         User?                 @relation("DepartmentHead", fields: [headUserId], references: [id])
+  members      User[]                @relation("DepartmentMembers")
+  requisitions PurchaseRequisition[]
+}
+
+model User {
+  id           String   @id @default(cuid())
+  name         String
+  email        String   @unique
+  passwordHash String
+  employeeId   String   @unique
+  departmentId String?
+  roleId       String
+  isActive     Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  role           Role        @relation(fields: [roleId], references: [id])
+  department     Department? @relation("DepartmentMembers", fields: [departmentId], references: [id])
+  headOf         Department? @relation("DepartmentHead")
+
+  requisitions   PurchaseRequisition[] @relation("Requestor")
+  approvals      Approval[]
+  purchaseOrders PurchaseOrder[]
+  goodsReceipts  GoodsReceipt[]
+  stockMovements StockMovement[]
+  auditLogs      AuditLog[]
+  notifications  Notification[]
+
+  @@index([roleId])
+  @@index([departmentId])
+}
+
+// ───────── Master data ─────────
+
+model Unit {
+  id   String @id @default(cuid())
+  name String
+  code String @unique // PCS, KG, LTR, BOX, ROLL
+
+  items   Item[]
+  prItems PurchaseRequisitionItem[]
+  poItems PurchaseOrderItem[]
+}
+
+model ItemCategory {
+  id                      String  @id @default(cuid())
+  name                    String
+  code                    String  @unique
+  description             String?
+  requiresFinanceApproval Boolean @default(false) // kategori ini selalu butuh Finance (mis. capex)
+
+  items Item[]
+}
+
+model Vendor {
+  id            String  @id @default(cuid())
+  code          String  @unique
+  name          String
+  address       String?
+  phone         String?
+  email         String?
+  contactPerson String?
+  taxNumber     String?
+  isActive      Boolean @default(true)
+
+  preferredItems Item[]
+  prItems        PurchaseRequisitionItem[]
+  purchaseOrders PurchaseOrder[]
+
+  @@index([name])
+}
+
+model Item {
+  id                String   @id @default(cuid())
+  code              String   @unique
+  name              String
+  description       String?
+  categoryId        String
+  unitId            String
+  minimumStock      Decimal  @default(0) @db.Decimal(18, 3)
+  preferredVendorId String?
+  isActive          Boolean  @default(true)
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  category        ItemCategory @relation(fields: [categoryId], references: [id])
+  unit            Unit         @relation(fields: [unitId], references: [id])
+  preferredVendor Vendor?      @relation(fields: [preferredVendorId], references: [id])
+
+  prItems   PurchaseRequisitionItem[]
+  stocks    Stock[]
+  movements StockMovement[]
+
+  @@index([name])
+  @@index([categoryId])
+}
+
+model Warehouse {
+  id       String  @id @default(cuid())
+  code     String  @unique
+  name     String
+  location String?
+  isActive Boolean @default(true)
+
+  stocks         Stock[]
+  movements      StockMovement[]
+  goodsReceipts  GoodsReceipt[]
+}
+
+// ───────── Purchase Requisition ─────────
+
+model PurchaseRequisition {
+  id                      String        @id @default(cuid())
+  prNumber                String        @unique // PR-YYYYMM-0001
+  requestorId             String
+  departmentId            String
+  title                   String
+  description             String?
+  neededDate              DateTime
+  priority                PRPriority    @default(NORMAL)
+  status                  PRStatus      @default(DRAFT)
+  estimatedTotal          Decimal       @default(0) @db.Decimal(18, 2)
+  finalTotal              Decimal?      @db.Decimal(18, 2)
+  requiresFinanceApproval Boolean       @default(false)
+  currentApproverId       String?       // di-set untuk level DEPARTMENT_HEAD; level lain = antrean per role
+  currentLevel            ApprovalLevel?
+  rejectionReason         String?
+  submittedAt             DateTime?
+  approvedAt              DateTime?
+  rejectedAt              DateTime?
+  closedAt                DateTime?
+  createdAt               DateTime      @default(now())
+  updatedAt               DateTime      @updatedAt
+
+  requestor  User       @relation("Requestor", fields: [requestorId], references: [id])
+  department Department @relation(fields: [departmentId], references: [id])
+
+  items          PurchaseRequisitionItem[]
+  approvals      Approval[]
+  purchaseOrders PurchaseOrder[]
+
+  @@index([status])
+  @@index([departmentId])
+  @@index([requestorId])
+  @@index([neededDate])
+  @@index([createdAt])
+  @@index([status, departmentId])
+}
+
+model PurchaseRequisitionItem {
+  id                    String   @id @default(cuid())
+  purchaseRequisitionId String
+  itemId                String?  // null = barang non-katalog
+  itemNameSnapshot      String
+  specification         String?
+  quantity              Decimal  @db.Decimal(18, 3)
+  unitId                String
+  estimatedUnitPrice    Decimal  @default(0) @db.Decimal(18, 2)
+  estimatedTotalPrice   Decimal  @default(0) @db.Decimal(18, 2)
+  reason                String?
+  attachmentUrl         String?
+  // diisi Purchasing saat review
+  vendorId              String?
+  finalUnitPrice        Decimal? @db.Decimal(18, 2)
+  finalTotalPrice       Decimal? @db.Decimal(18, 2)
+  purchasingNote        String?
+  createdAt             DateTime @default(now())
+  updatedAt             DateTime @updatedAt
+
+  purchaseRequisition PurchaseRequisition @relation(fields: [purchaseRequisitionId], references: [id], onDelete: Cascade)
+  item                Item?               @relation(fields: [itemId], references: [id])
+  unit                Unit                @relation(fields: [unitId], references: [id])
+  vendor              Vendor?             @relation(fields: [vendorId], references: [id])
+  poItems             PurchaseOrderItem[]
+
+  @@index([purchaseRequisitionId])
+  @@index([itemId])
+  @@index([vendorId])
+}
+
+model Approval {
+  id                    String         @id @default(cuid())
+  purchaseRequisitionId String
+  approverId            String?        // di-assign (kepala dept) atau diisi saat diputuskan
+  level                 ApprovalLevel
+  status                ApprovalStatus @default(PENDING)
+  note                  String?
+  decidedAt             DateTime?
+  escalatedAt           DateTime?
+  createdAt             DateTime       @default(now())
+  updatedAt             DateTime       @updatedAt
+
+  purchaseRequisition PurchaseRequisition @relation(fields: [purchaseRequisitionId], references: [id], onDelete: Cascade)
+  approver            User?               @relation(fields: [approverId], references: [id])
+
+  @@index([purchaseRequisitionId])
+  @@index([status, level])
+  @@index([approverId, status])
+}
+
+// ───────── Purchase Order ─────────
+
+model PurchaseOrder {
+  id                    String   @id @default(cuid())
+  poNumber              String   @unique // PO-YYYYMM-0001
+  purchaseRequisitionId String
+  vendorId              String
+  createdBy             String
+  orderDate             DateTime @default(now())
+  expectedDeliveryDate  DateTime?
+  status                POStatus @default(DRAFT)
+  subtotal              Decimal  @default(0) @db.Decimal(18, 2)
+  taxAmount             Decimal  @default(0) @db.Decimal(18, 2)
+  discountAmount        Decimal  @default(0) @db.Decimal(18, 2)
+  grandTotal            Decimal  @default(0) @db.Decimal(18, 2)
+  notes                 String?
+  attachmentUrl         String?
+  createdAt             DateTime @default(now())
+  updatedAt             DateTime @updatedAt
+
+  purchaseRequisition PurchaseRequisition @relation(fields: [purchaseRequisitionId], references: [id])
+  vendor              Vendor              @relation(fields: [vendorId], references: [id])
+  creator             User                @relation(fields: [createdBy], references: [id])
+
+  items         PurchaseOrderItem[]
+  goodsReceipts GoodsReceipt[]
+
+  @@index([status])
+  @@index([vendorId])
+  @@index([purchaseRequisitionId])
+  @@index([createdAt])
+}
+
+model PurchaseOrderItem {
+  id                        String   @id @default(cuid())
+  purchaseOrderId           String
+  purchaseRequisitionItemId String
+  itemNameSnapshot          String
+  specification             String?
+  orderedQuantity           Decimal  @db.Decimal(18, 3)
+  receivedQuantity          Decimal  @default(0) @db.Decimal(18, 3) // total fisik diterima (accepted + rejected)
+  rejectedQuantity          Decimal  @default(0) @db.Decimal(18, 3)
+  unitId                    String
+  unitPrice                 Decimal  @db.Decimal(18, 2)
+  totalPrice                Decimal  @db.Decimal(18, 2)
+  createdAt                 DateTime @default(now())
+  updatedAt                 DateTime @updatedAt
+
+  purchaseOrder           PurchaseOrder           @relation(fields: [purchaseOrderId], references: [id], onDelete: Cascade)
+  purchaseRequisitionItem PurchaseRequisitionItem @relation(fields: [purchaseRequisitionItemId], references: [id])
+  unit                    Unit                    @relation(fields: [unitId], references: [id])
+  receiptItems            GoodsReceiptItem[]
+
+  @@index([purchaseOrderId])
+  @@index([purchaseRequisitionItemId])
+}
+
+// ───────── Goods receipt & stock ─────────
+
+model GoodsReceipt {
+  id                         String   @id @default(cuid())
+  grNumber                   String   @unique // GR-YYYYMM-0001
+  purchaseOrderId            String
+  receivedBy                 String
+  warehouseId                String
+  receivedDate               DateTime @default(now())
+  supplierDeliveryNoteNumber String?
+  status                     GRStatus @default(DRAFT)
+  notes                      String?
+  createdAt                  DateTime @default(now())
+  updatedAt                  DateTime @updatedAt
+
+  purchaseOrder PurchaseOrder @relation(fields: [purchaseOrderId], references: [id])
+  receiver      User          @relation(fields: [receivedBy], references: [id])
+  warehouse     Warehouse     @relation(fields: [warehouseId], references: [id])
+  items         GoodsReceiptItem[]
+
+  @@index([purchaseOrderId])
+  @@index([status])
+  @@index([createdAt])
+}
+
+model GoodsReceiptItem {
+  id                  String    @id @default(cuid())
+  goodsReceiptId      String
+  purchaseOrderItemId String
+  receivedQuantity    Decimal   @db.Decimal(18, 3)
+  acceptedQuantity    Decimal   @db.Decimal(18, 3)
+  rejectedQuantity    Decimal   @default(0) @db.Decimal(18, 3)
+  batchNumber         String?
+  expiryDate          DateTime?
+  notes               String?
+
+  goodsReceipt      GoodsReceipt      @relation(fields: [goodsReceiptId], references: [id], onDelete: Cascade)
+  purchaseOrderItem PurchaseOrderItem @relation(fields: [purchaseOrderItemId], references: [id])
+
+  @@index([goodsReceiptId])
+  @@index([purchaseOrderItemId])
+}
+
+model Stock {
+  id          String   @id @default(cuid())
+  itemId      String
+  warehouseId String
+  quantity    Decimal  @default(0) @db.Decimal(18, 3)
+  updatedAt   DateTime @updatedAt
+
+  item      Item      @relation(fields: [itemId], references: [id])
+  warehouse Warehouse @relation(fields: [warehouseId], references: [id])
+
+  @@unique([itemId, warehouseId])
+}
+
+// Ledger append-only. ADJUSTMENT: quantity bertanda (+/-).
+model StockMovement {
+  id            String       @id @default(cuid())
+  itemId        String
+  warehouseId   String
+  movementType  MovementType
+  quantity      Decimal      @db.Decimal(18, 3)
+  referenceType String?
+  referenceId   String?
+  stockBefore   Decimal      @db.Decimal(18, 3)
+  stockAfter    Decimal      @db.Decimal(18, 3)
+  createdBy     String
+  createdAt     DateTime     @default(now())
+
+  item      Item      @relation(fields: [itemId], references: [id])
+  warehouse Warehouse @relation(fields: [warehouseId], references: [id])
+  creator   User      @relation(fields: [createdBy], references: [id])
+
+  @@index([itemId, warehouseId, createdAt])
+  @@index([referenceType, referenceId])
+}
+
+// ───────── Notification, audit, config ─────────
+
+model Notification {
+  id          String           @id @default(cuid())
+  userId      String           // penerima; status baca disimpan per penerima
+  type        NotificationType
+  title       String
+  message     String
+  entityType  String?
+  entityId    String?
+  isRead      Boolean          @default(false)
+  readAt      DateTime?
+  emailSentAt DateTime?
+  createdAt   DateTime         @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, isRead, createdAt])
+  @@index([type, entityId])
+}
+
+// Append-only: tidak ada endpoint update/delete.
+model AuditLog {
+  id         String   @id @default(cuid())
+  userId     String?  // null = aksi sistem / login gagal
+  action     String
+  entityType String
+  entityId   String
+  beforeData Json?
+  afterData  Json?
+  ipAddress  String?
+  userAgent  String?
+  createdAt  DateTime @default(now())
+
+  user User? @relation(fields: [userId], references: [id])
+
+  @@index([entityType, entityId])
+  @@index([userId, createdAt])
+  @@index([action])
+  @@index([createdAt])
+}
+
+model DocumentSequence {
+  type    SequenceType
+  period  String       // YYYYMM
+  lastSeq Int          @default(0)
+
+  @@id([type, period])
+}
+
+// Key: approval.limit, approval.escalationHours, pr.reminderDaysBeforeNeeded, po.defaultTaxPercent
+model AppSetting {
+  key       String   @id
+  value     Json
+  updatedAt DateTime @updatedAt
+}

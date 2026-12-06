@@ -1,0 +1,52 @@
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: prs
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-prs}
+      POSTGRES_DB: prs
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U prs -d prs"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  migrate:
+    build: { context: ., target: migrator }
+    environment:
+      DATABASE_URL: postgresql://prs:${POSTGRES_PASSWORD:-prs}@db:5432/prs?schema=public
+    depends_on:
+      db: { condition: service_healthy }
+
+  app:
+    build: .
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql://prs:${POSTGRES_PASSWORD:-prs}@db:5432/prs?schema=public
+    ports: ["3000:3000"]
+    volumes: [uploads:/app/storage]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+    restart: unless-stopped
+
+  # Menjalankan reminder deadline & eskalasi approval tiap 15 menit
+  scheduler:
+    image: alpine:3.20
+    env_file: .env
+    command: >
+      sh -c "apk add --no-cache curl >/dev/null &&
+             while true; do sleep 900; curl -s -X POST -H \"x-cron-secret: $$CRON_SECRET\" http://app:3000/api/internal/jobs/run >/dev/null; done"
+    depends_on: [app]
+    restart: unless-stopped
+
+  # Opsional: aktifkan dengan `docker compose --profile redis up` bila nanti memakai BullMQ
+  redis:
+    image: redis:7-alpine
+    profiles: ["redis"]
+    volumes: [redisdata:/data]
+
+volumes:
+  pgdata:
+  uploads:
+  redisdata:
